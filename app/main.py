@@ -166,7 +166,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     # No lines available — check if a tick is due
                     now = clock.now()
                     if now >= next_tick:
-                        await _run_tick(engines, next_tick, sink_workers, alert_repo)
+                        await _run_tick(engines, next_tick, sink_workers, alert_repo, miner)
                         next_tick += 1.0
                     continue
 
@@ -174,7 +174,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
                 # Run any pending ticks before processing this line
                 while now >= next_tick:
-                    await _run_tick(engines, next_tick, sink_workers, alert_repo)
+                    await _run_tick(engines, next_tick, sink_workers, alert_repo, miner)
                     next_tick += 1.0
 
                 # Parse
@@ -243,14 +243,19 @@ async def _run_tick(
     now: float,
     sink_workers: list[SinkWorker],
     alert_repo: AlertRepository,
+    miner: TemplateMiner,
 ) -> None:
     """Run a tick on all engines, broadcast results, and push alerts to sinks."""
     log = structlog.get_logger()
-    for engine in engines.values():
+    miner.tick()  # drop per-second template counts that left the window
+    for service, engine in engines.items():
         result = engine.tick(now)
 
-        # Broadcast tick data to WebSocket clients
-        await ws_manager.broadcast_tick(result.tick.to_dict())
+        # Broadcast tick data to WebSocket clients, one message per service
+        tick = result.tick.to_dict()
+        tick["service"] = service
+        tick["lines_per_s"] = result.tick.lines / engine.cfg.detection_window_s
+        await ws_manager.broadcast_tick(tick)
 
         # Process any alerts
         for alert in result.alerts:

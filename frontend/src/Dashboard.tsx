@@ -9,19 +9,20 @@ import {
   FileText, Cpu, Search, BrainCircuit, Send, ArrowRight
 } from "lucide-react";
 
-type Severity = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+type Severity = "INFO" | "WARNING" | "HIGH" | "CRITICAL";
 
 type Alert = {
   id: string;
   incident_id: string;
+  service: string;
   severity: Severity;
   signal_type: string;
   value: number | null;
   baseline: number | null;
   z_score: number | null;
   reason: string;
-  status: "OPEN" | "ACKED" | "SILENCED" | "RESOLVED";
-  created_at: string;
+  status: "OPEN" | "ESCALATED" | "ACKED" | "SILENCED" | "RESOLVED";
+  updated_at: number; // Unix seconds
 };
 
 type Point = {
@@ -31,12 +32,14 @@ type Point = {
 };
 
 type Tick = {
-  ts: number;
+  service: string;
+  ts: string; // UTC ISO 8601
   error_rate?: number | null;
   baseline?: number | null;
   z?: number | null;
-  lines?: number | null;
+  lines_per_s: number;
   severity?: Severity | null;
+  is_anomaly: boolean;
 };
 
 // Envelopes sent by app/sinks/ws.py.
@@ -52,7 +55,16 @@ type CustomTooltipProps = {
   label?: string | number;
 };
 
+const API_URL = "http://localhost:8000";
+const WS_URL = "ws://localhost:8000/ws/alerts";
 const MAX_POINTS = 60;
+const MAX_INCIDENTS = 10;
+
+const formatTime = (time: Date) => time.toLocaleTimeString([], { hour12: false });
+
+// One row per incident, showing its latest state; the most recently updated comes first.
+const upsertIncident = (alerts: Alert[], alert: Alert) =>
+  [alert, ...alerts.filter((a) => a.incident_id !== alert.incident_id)].slice(0, MAX_INCIDENTS);
 
 // The backend sends error rates as fractions (0.066 = 6.6%).
 const toPercent = (fraction?: number | null) => (fraction ?? 0) * 100;
@@ -89,83 +101,78 @@ const CustomTooltip = ({ active, payload, label }: CustomTooltipProps) => {
 };
 
 function Dashboard() {
-  const [history, setHistory] = useState<Point[]>([]);
+  const [history, setHistory] = useState<Record<string, Point[]>>({});
+  const [ticks, setTicks] = useState<Record<string, Tick>>({});
+  const [pickedService, setPickedService] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<Alert[]>([]);
-  const [selectedAlert, setSelectedAlert] = useState<Alert | null>(null);
-  const [incidentActive, setIncidentActive] = useState(false);
-  const [currentValue, setCurrentValue] = useState(0);
-  const [baseline, setBaseline] = useState(0);
-  const [, setZScore] = useState(0);
-  const [linesProcessed, setLinesProcessed] = useState(0);
-  const [severity, setSeverity] = useState<Severity>("LOW");
+  const [selectedIncident, setSelectedIncident] = useState<string | null>(null);
+  const [actionPending, setActionPending] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  // Keep the open drawer in sync with live status changes. Adjusting state
-  // during render (not in an effect) avoids an extra cascading render.
-  if (selectedAlert) {
-    const live = alerts.find((a) => a.id === selectedAlert.id);
-    if (live && live.status !== selectedAlert.status) {
-      setSelectedAlert(live);
-    }
-  }
+  const openDrawer = (incidentId: string | null) => {
+    setSelectedIncident(incidentId);
+    setActionError(null);
+  };
 
   const handleWSMessage = useCallback((message: WSMessage) => {
     if (message.type === "snapshot") {
-      setAlerts(message.data.alerts || []);
+      // Oldest first, one entry per status change.
+      setAlerts((message.data.alerts ?? []).reduce(upsertIncident, []));
     } else if (message.type === "alert") {
       const alert = message.data;
-      setAlerts((previous) => {
-        const existing = previous.findIndex(a => a.id === alert.id);
-        if (existing !== -1) {
-          const next = [...previous];
-          next[existing] = alert;
-          return next;
-        }
-        return [alert, ...previous].slice(0, 10);
-      });
+      setAlerts((previous) => upsertIncident(previous, alert));
       if (alert.status === "OPEN") {
-         setSelectedAlert(alert);
-         setIncidentActive(true);
-      } else if (alert.status === "RESOLVED") {
-         setIncidentActive(false);
+        setSelectedIncident(alert.incident_id);
+        setActionError(null);
       }
     } else if (message.type === "metric") {
       const tick = message.data;
-      
-      setCurrentValue(toPercent(tick.error_rate));
-      setBaseline(toPercent(tick.baseline));
-      setZScore(tick.z ?? 0);
-      setLinesProcessed(tick.lines ?? 0);
-      setSeverity((tick.severity as Severity) || "LOW");
-
-      setHistory((prev) => {
-         const val = toPercent(tick.error_rate);
-         const base = toPercent(tick.baseline);
-         const timeLabel = new Date(tick.ts * 1000).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second:'2-digit' });
-         return [...prev.slice(-(MAX_POINTS - 1)), { time: timeLabel, value: val, baseline: base }];
-      });
+      const point = {
+        time: formatTime(new Date(tick.ts)),
+        value: toPercent(tick.error_rate),
+        baseline: toPercent(tick.baseline),
+      };
+      setTicks((prev) => ({ ...prev, [tick.service]: tick }));
+      setHistory((prev) => ({
+        ...prev,
+        [tick.service]: [...(prev[tick.service] ?? []).slice(-(MAX_POINTS - 1)), point],
+      }));
     }
   }, []);
 
-  useWebSocket<WSMessage>("ws://localhost:8000/ws/alerts", handleWSMessage, {
+  useWebSocket<WSMessage>(WS_URL, handleWSMessage, {
     onOpen: () => console.info("[TREMOR] WS connected"),
     onError: (e) => console.warn("[TREMOR] WS error", e),
   });
 
-  const acknowledgeAlert = () => {
+  const selectedAlert = alerts.find((a) => a.incident_id === selectedIncident) ?? null;
+
+  // The backend broadcasts the new state, which updates the feed and the open drawer.
+  const sendAction = async (action: "ack" | "silence") => {
     if (!selectedAlert) return;
-    const updated = { ...selectedAlert, status: "ACKED" as const };
-    setSelectedAlert(updated);
-    setAlerts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+    setActionPending(true);
+    setActionError(null);
+    try {
+      const response = await fetch(`${API_URL}/api/alerts/${selectedAlert.incident_id}/${action}`, {
+        method: "POST",
+      });
+      const body = await response.json();
+      if (!response.ok || body.error) throw new Error(body.detail ?? `HTTP ${response.status}`);
+    } catch (e) {
+      setActionError(`Could not update the incident: ${e instanceof Error ? e.message : e}`);
+    } finally {
+      setActionPending(false);
+    }
   };
 
-  const silenceAlert = () => {
-    if (!selectedAlert) return;
-    const updated = { ...selectedAlert, status: "SILENCED" as const };
-    setSelectedAlert(updated);
-    setAlerts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
-  };
-
-  const isAnomaly = incidentActive;
+  // Until the user picks a service, follow one with an open incident.
+  const services = Object.keys(ticks).sort();
+  const service = pickedService ?? services.find((s) => ticks[s].is_anomaly) ?? services[0] ?? null;
+  const tick = service === null ? undefined : ticks[service];
+  const isAnomaly = tick?.is_anomaly ?? false;
+  const anyAnomaly = services.some((s) => ticks[s].is_anomaly);
+  const totalLinesPerSecond = services.reduce((sum, s) => sum + ticks[s].lines_per_s, 0);
+  const openIncident = alerts.find((a) => a.service === service && a.status !== "RESOLVED");
 
   return (
     <div className="app">
@@ -185,7 +192,7 @@ function Dashboard() {
               <div className="node-icon"><FileText size={20} /></div>
               <div className="node-info">
                 <strong>Tailer</strong>
-                <span>{linesProcessed} msgs/s</span>
+                <span>{totalLinesPerSecond.toFixed(0)} msgs/s</span>
               </div>
             </div>
             
@@ -217,12 +224,12 @@ function Dashboard() {
               <div className="edge-line"><div className="moving-light"></div></div>
             </div>
 
-            <div className={`pipeline-node ${isAnomaly ? 'anomaly-pulse' : 'active'}`}>
+            <div className={`pipeline-node ${anyAnomaly ? 'anomaly-pulse' : 'active'}`}>
               <div className="node-icon"><BrainCircuit size={20} /></div>
               <div className="node-info">
                 <strong>Engine</strong>
-                <span className={isAnomaly ? "text-critical" : "text-safe"}>
-                  {isAnomaly ? "ANOMALY" : "Normal"}
+                <span className={anyAnomaly ? "text-critical" : "text-safe"}>
+                  {anyAnomaly ? "ANOMALY" : "Normal"}
                 </span>
               </div>
             </div>
@@ -241,6 +248,22 @@ function Dashboard() {
           </div>
         </section>
 
+        {/* SERVICE PICKER */}
+        {services.length > 0 && (
+          <div className="service-tabs" role="group" aria-label="Service">
+            {services.map((s) => (
+              <button
+                key={s}
+                className={`service-tab ${ticks[s].is_anomaly ? "anomaly" : ""}`}
+                aria-pressed={s === service}
+                onClick={() => setPickedService(s)}
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* METRICS */}
         <section className="overview animate-slide-up">
           <div className="metric-card">
@@ -248,10 +271,10 @@ function Dashboard() {
               <span className="metric-label">LIVE ERROR RATE</span>
               <Activity className="metric-icon" size={16} />
             </div>
-            <strong className="metric-value">{currentValue.toFixed(2)}<span className="unit">%</span></strong>
+            <strong className="metric-value">{toPercent(tick?.error_rate).toFixed(2)}<span className="unit">%</span></strong>
             <div className="metric-change">
               {isAnomaly ? (
-                <span className="status-badge critical"><AlertTriangle size={12} /> HIGH ANOMALY</span>
+                <span className="status-badge critical"><AlertTriangle size={12} /> INCIDENT OPEN</span>
               ) : (
                 <span className="status-badge safe"><ShieldCheck size={12} /> Normal bounds</span>
               )}
@@ -263,7 +286,7 @@ function Dashboard() {
               <span className="metric-label">DYNAMIC BASELINE</span>
               <Database className="metric-icon" size={16} />
             </div>
-            <strong className="metric-value">{baseline.toFixed(2)}<span className="unit">%</span></strong>
+            <strong className="metric-value">{toPercent(tick?.baseline).toFixed(2)}<span className="unit">%</span></strong>
             <div className="metric-change">
               <span className="status-badge neutral">EWMA Learning</span>
             </div>
@@ -274,9 +297,9 @@ function Dashboard() {
               <span className="metric-label">INGESTION THROUGHPUT</span>
               <Server className="metric-icon" size={16} />
             </div>
-            <strong className="metric-value">{linesProcessed}<span className="unit">/s</span></strong>
+            <strong className="metric-value">{(tick?.lines_per_s ?? 0).toFixed(1)}<span className="unit">/s</span></strong>
             <div className="metric-change">
-              <span className="status-badge neutral">Logs processed</span>
+              <span className="status-badge neutral">Average over 30 s</span>
             </div>
           </div>
 
@@ -285,11 +308,11 @@ function Dashboard() {
               <span className="metric-label">INCIDENT STATE</span>
               <Zap className="metric-icon" size={16} />
             </div>
-            <strong className={`metric-value text-${severity.toLowerCase()}`}>
-              {isAnomaly ? severity : "HEALTHY"}
+            <strong className={`metric-value text-${(tick?.severity ?? "info").toLowerCase()}`}>
+              {isAnomaly ? tick?.severity : "HEALTHY"}
             </strong>
             <div className="metric-change">
-              <span className="status-badge plain">{isAnomaly ? alerts[0]?.incident_id : "No active incidents"}</span>
+              <span className="status-badge plain">{isAnomaly ? openIncident?.signal_type : "No active incidents"}</span>
             </div>
           </div>
         </section>
@@ -300,12 +323,12 @@ function Dashboard() {
             <div className="panel-header">
               <div>
                 <h2>Anomaly Detection Chart</h2>
-                <span>Real-time deviation from baseline</span>
+                <span>{service ? `${service} error rate vs baseline` : "Waiting for logs"}</span>
               </div>
             </div>
             <div className="chart-container">
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={history} margin={{ top: 10, right: 0, left: 0, bottom: 0 }}>
+                <AreaChart data={service === null ? [] : history[service]} margin={{ top: 10, right: 0, left: 0, bottom: 0 }}>
                   <defs>
                     <linearGradient id="colorValue" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="5%" stopColor="#B05130" stopOpacity={0.25}/>
@@ -345,7 +368,7 @@ function Dashboard() {
               </div>
               {alerts.length > 0 && (
                 <span className="alert-count pulse-soft">
-                  {alerts.length} ALERT{alerts.length !== 1 ? "S" : ""}
+                  {alerts.length} INCIDENT{alerts.length !== 1 ? "S" : ""}
                 </span>
               )}
             </div>
@@ -363,8 +386,8 @@ function Dashboard() {
                 alerts.map((alert) => (
                   <button
                     className={`alert-row severity-${alert.severity.toLowerCase()}`}
-                    key={alert.id}
-                    onClick={() => setSelectedAlert(alert)}
+                    key={alert.incident_id}
+                    onClick={() => openDrawer(alert.incident_id)}
                   >
                     <div className="alert-indicator"></div>
                     <div className="alert-content">
@@ -372,9 +395,9 @@ function Dashboard() {
                         <span className={`severity-tag severity-${alert.severity.toLowerCase()}`}>
                           {alert.severity}
                         </span>
-                        <span className="alert-time">{alert.created_at || new Date().toLocaleTimeString()}</span>
+                        <span className="alert-time">{alert.status} · {formatTime(new Date(alert.updated_at * 1000))}</span>
                       </div>
-                      <strong>{alert.signal_type}</strong>
+                      <strong>{alert.service} · {alert.signal_type}</strong>
                       <span className="alert-reason">{alert.reason}</span>
                     </div>
                     <ArrowRight className="alert-arrow" size={16} />
@@ -388,14 +411,14 @@ function Dashboard() {
 
       {/* ALERT DRAWER */}
       {selectedAlert && (
-        <div className="drawer-backdrop animate-fade-in" onClick={() => setSelectedAlert(null)}>
+        <div className="drawer-backdrop animate-fade-in" onClick={() => openDrawer(null)}>
           <aside className="alert-drawer animate-slide-left" onClick={(e) => e.stopPropagation()}>
             <div className="drawer-header">
               <div>
                 <span className="metric-label">INCIDENT</span>
                 <h2>{selectedAlert.incident_id || "INC-UNKNOWN"}</h2>
               </div>
-              <button className="close-button" onClick={() => setSelectedAlert(null)}>
+              <button className="close-button" onClick={() => openDrawer(null)}>
                 <X size={20} />
               </button>
             </div>
@@ -406,7 +429,7 @@ function Dashboard() {
 
             <div className="drawer-section">
               <span className="metric-label">SIGNAL SOURCE</span>
-              <strong>{selectedAlert.signal_type}</strong>
+              <strong>{selectedAlert.service} · {selectedAlert.signal_type}</strong>
             </div>
 
             <div className="drawer-grid">
@@ -436,13 +459,16 @@ function Dashboard() {
             </div>
 
             <div className="drawer-actions">
-              <button className="btn-primary" onClick={acknowledgeAlert}>
+              <button className="btn-primary" onClick={() => sendAction("ack")}
+                disabled={actionPending || selectedAlert.status === "ACKED" || selectedAlert.status === "RESOLVED"}>
                 <CheckCircle2 size={16} /> Acknowledge
               </button>
-              <button className="btn-secondary" onClick={silenceAlert}>
-                <Bell size={16} /> Silence
+              <button className="btn-secondary" onClick={() => sendAction("silence")}
+                disabled={actionPending || selectedAlert.status === "SILENCED" || selectedAlert.status === "RESOLVED"}>
+                <Bell size={16} /> Silence 1 h
               </button>
             </div>
+            {actionError && <p className="action-error" role="alert">{actionError}</p>}
           </aside>
         </div>
       )}

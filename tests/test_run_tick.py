@@ -15,9 +15,12 @@ from app.core.engine import DetectionEngine
 from app.core.templates import TemplateMiner
 from app.ingest.parser import LogEvent
 from app.main import _mine, _run_tick
+from app.sinks.ws import ws_manager
 from tests.detection_helpers import make_settings
 
 if TYPE_CHECKING:
+    import pytest
+
     from app.core.alerts import Alert
     from app.db.repository import AlertRepository
     from app.sinks.base import SinkWorker
@@ -54,6 +57,7 @@ async def test_failed_save_is_logged_and_alert_still_reaches_sinks() -> None:
             1.0,
             cast("list[SinkWorker]", [sink]),
             cast("AlertRepository", FailingRepo()),
+            TemplateMiner(FakeClock(start=1.0)),
         )
 
     [sent] = sink.sent
@@ -74,3 +78,26 @@ def test_replayed_logs_can_still_contain_new_templates() -> None:
     assert _mine(miner, line(0.0, "ok"))[1] is False
     assert _mine(miner, line(301.0, "Connection refused to ledger-db"))[1] is True
     assert _mine(miner, line(302.0, "ok"))[1] is False
+
+
+async def test_ticks_name_their_service_and_old_template_counts_are_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[dict[str, Any]] = []
+
+    async def record(tick: dict[str, Any]) -> None:
+        sent.append(tick)
+
+    monkeypatch.setattr(ws_manager, "broadcast_tick", record)
+    engines = {name: DetectionEngine(make_settings(), service=name) for name in ("a", "b")}
+    for k in range(30):
+        engines["a"].observe(LogEvent(ts=0.0, level="INFO", service="a", message="ok"), k / 30)
+    clock = FakeClock(start=0.0)
+    miner = TemplateMiner(clock)
+    miner.add_message("ok", service="a", ts=0.0)
+    clock.set(10_000.0)
+
+    await _run_tick(engines, 1.0, [], cast("AlertRepository", FailingRepo()), miner)
+
+    assert [(t["service"], t["lines_per_s"]) for t in sent] == [("a", 1.0), ("b", 0.0)]
+    assert miner._windows == {}

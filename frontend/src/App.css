@@ -354,8 +354,8 @@ button {
 
 .text-critical { color: var(--color-critical); }
 .text-high { color: var(--color-high); }
-.text-medium { color: var(--color-medium); }
-.text-low { color: var(--color-low); }
+.text-warning { color: var(--color-medium); }
+.text-info { color: var(--color-low); }
 
 .status-badge {
   display: inline-flex;
@@ -506,6 +506,8 @@ button {
 
 .alert-row.severity-critical .alert-indicator { background: var(--color-critical); }
 .alert-row.severity-high .alert-indicator { background: var(--color-high); }
+.alert-row.severity-warning .alert-indicator { background: var(--color-medium); }
+.alert-row.severity-info .alert-indicator { background: var(--color-low); }
 
 .alert-content {
   flex: 1;
@@ -530,8 +532,8 @@ button {
 
 .severity-critical { color: var(--color-critical); background: rgba(154, 62, 37, 0.08); }
 .severity-high { color: var(--color-high); background: rgba(176, 81, 48, 0.08); }
-.severity-medium { color: var(--color-medium); background: rgba(217, 128, 95, 0.1); }
-.severity-low { color: var(--color-low); background: rgba(122, 154, 99, 0.12); }
+.severity-warning { color: var(--color-medium); background: rgba(217, 128, 95, 0.1); }
+.severity-info { color: var(--color-low); background: rgba(122, 154, 99, 0.12); }
 
 .alert-time {
   font-size: 10px;
@@ -604,7 +606,7 @@ button {
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: 1100; /* above the navbar (1000) */
   display: flex;
   justify-content: flex-end;
   background: rgba(0, 0, 0, 0.3);
@@ -634,9 +636,11 @@ button {
   font-weight: 600;
   font-family: 'JetBrains Mono', monospace;
   color: var(--text-main);
+  overflow-wrap: anywhere;
 }
 
 .close-button {
+  flex-shrink: 0;
   background: var(--panel-bg);
   border: 1px solid var(--border-color);
   color: var(--text-muted);
@@ -660,8 +664,8 @@ button {
 
 .bg-critical { background: var(--color-critical); }
 .bg-high { background: var(--color-high); }
-.bg-medium { background: var(--color-medium); }
-.bg-low { background: var(--color-low); }
+.bg-warning { background: var(--color-medium); }
+.bg-info { background: var(--color-low); }
 
 .drawer-section {
   margin-bottom: 24px;
@@ -697,9 +701,9 @@ button {
   color: var(--text-main);
 }
 
-.status-open { color: var(--color-critical); }
+.status-open, .status-escalated { color: var(--color-critical); }
 .status-resolved { color: var(--color-low); }
-.status-acked { color: var(--color-medium); }
+.status-acked, .status-silenced { color: var(--color-medium); }
 
 .explanation-box {
   background: rgba(176, 81, 48, 0.05);
@@ -752,6 +756,30 @@ button {
 }
 
 .btn-secondary:hover { background: rgba(0,0,0,0.05); }
+
+.btn-primary:disabled, .btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+
+.action-error { color: var(--color-critical); font-size: 13px; margin: 12px 0 0; }
+
+/* =========================
+   SERVICE PICKER
+   ========================= */
+
+.service-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+
+.service-tab {
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--panel-bg);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.service-tab[aria-pressed="true"] { border-color: var(--color-primary); color: var(--color-primary); font-weight: 600; }
+.service-tab.anomaly::after { content: " ●"; color: var(--color-critical); }
 
 /* Responsive */
 @media (max-width: 900px) {

@@ -132,7 +132,9 @@ async def ack_alert(request: Request, alert_id: str) -> dict:
             alert = engine.ack(alert_id, now)
             repo = request.app.state.alert_repo
             await repo.save(alert)
-            return alert.to_dict()
+            alert_dict = alert.to_dict()
+            await ws_manager.broadcast_alert(alert_dict)  # every dashboard, and later reloads
+            return alert_dict
         except KeyError:
             continue
     return {"error": "not_found", "detail": "No open incident with that ID"}
@@ -153,7 +155,9 @@ async def silence_alert(
             alert = engine.silence(alert_id, until, now)
             repo = request.app.state.alert_repo
             await repo.save(alert)
-            return alert.to_dict()
+            alert_dict = alert.to_dict()
+            await ws_manager.broadcast_alert(alert_dict)  # every dashboard, and later reloads
+            return alert_dict
         except KeyError:
             continue
     return {"error": "not_found", "detail": "No open incident with that ID"}
