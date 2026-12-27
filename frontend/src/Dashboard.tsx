@@ -16,9 +16,9 @@ type Alert = {
   incident_id: string;
   severity: Severity;
   signal_type: string;
-  value: number;
-  baseline: number;
-  z_score: number;
+  value: number | null;
+  baseline: number | null;
+  z_score: number | null;
   reason: string;
   status: "OPEN" | "ACKED" | "SILENCED" | "RESOLVED";
   created_at: string;
@@ -48,19 +48,40 @@ type WSMessage =
 
 type CustomTooltipProps = {
   active?: boolean;
-  payload?: Array<{ value?: number }>;
+  payload?: Array<{ dataKey?: string | number; value?: number }>;
   label?: string | number;
 };
 
 const MAX_POINTS = 60;
 
+// The backend sends error rates as fractions (0.066 = 6.6%).
+const toPercent = (fraction?: number | null) => (fraction ?? 0) * 100;
+
+// An alert's value and baseline are in the unit of its signal.
+const formatSignalValue = (signalType: string, value?: number | null) => {
+  if (value == null) return "—";
+  switch (signalType) {
+    case "ERROR_RATE":
+      return `${toPercent(value).toFixed(2)}%`;
+    case "LATENCY":
+      return `${value.toFixed(0)} ms`;
+    case "SILENCE":
+      return `${value.toFixed(0)} s`;
+    case "NEW_PATTERN":
+      return `${value.toFixed(0)} lines`;
+    default:
+      return String(value);
+  }
+};
+
 const CustomTooltip = ({ active, payload, label }: CustomTooltipProps) => {
   if (active && payload && payload.length) {
+    const percent = (key: string) => (payload.find((p) => p.dataKey === key)?.value ?? 0).toFixed(2);
     return (
       <div className="custom-tooltip">
         <p className="tooltip-label">{label}</p>
-        <p className="tooltip-val current">Current: {payload[0]?.value?.toFixed(2) ?? 0}%</p>
-        <p className="tooltip-val baseline">Baseline: {payload[1]?.value?.toFixed(2) ?? 0}%</p>
+        <p className="tooltip-val current">Current: {percent("value")}%</p>
+        <p className="tooltip-val baseline">Baseline: {percent("baseline")}%</p>
       </div>
     );
   }
@@ -110,15 +131,15 @@ function Dashboard() {
     } else if (message.type === "metric") {
       const tick = message.data;
       
-      setCurrentValue(tick.error_rate ?? 0);
-      setBaseline(tick.baseline ?? 0);
+      setCurrentValue(toPercent(tick.error_rate));
+      setBaseline(toPercent(tick.baseline));
       setZScore(tick.z ?? 0);
       setLinesProcessed(tick.lines ?? 0);
       setSeverity((tick.severity as Severity) || "LOW");
 
       setHistory((prev) => {
-         const val = tick.error_rate ?? 0;
-         const base = tick.baseline ?? 0;
+         const val = toPercent(tick.error_rate);
+         const base = toPercent(tick.baseline);
          const timeLabel = new Date(tick.ts * 1000).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second:'2-digit' });
          return [...prev.slice(-(MAX_POINTS - 1)), { time: timeLabel, value: val, baseline: base }];
       });
@@ -297,7 +318,7 @@ function Dashboard() {
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke="rgba(0,0,0,0.06)" vertical={false} />
                   <XAxis dataKey="time" stroke="rgba(0,0,0,0.38)" tick={{fontSize: 11, fill: 'rgba(0,0,0,0.54)'}} tickLine={false} axisLine={false} minTickGap={30} />
-                  <YAxis stroke="rgba(0,0,0,0.38)" tick={{fontSize: 11, fill: 'rgba(0,0,0,0.54)'}} tickLine={false} axisLine={false} />
+                  <YAxis stroke="rgba(0,0,0,0.38)" tick={{fontSize: 11, fill: 'rgba(0,0,0,0.54)'}} tickLine={false} axisLine={false} unit="%" />
                   <Tooltip content={<CustomTooltip />} cursor={{ stroke: 'rgba(0,0,0,0.2)', strokeWidth: 1, strokeDasharray: '4 4' }} />
                   <Area type="monotone" dataKey="baseline" stroke="rgba(0,0,0,0.38)" strokeDasharray="5 5" fill="none" strokeWidth={2} />
                   <Area 
@@ -391,15 +412,15 @@ function Dashboard() {
             <div className="drawer-grid">
               <div className="grid-box">
                 <span className="metric-label">CURRENT</span>
-                <strong>{selectedAlert.value}%</strong>
+                <strong>{formatSignalValue(selectedAlert.signal_type, selectedAlert.value)}</strong>
               </div>
               <div className="grid-box">
                 <span className="metric-label">BASELINE</span>
-                <strong>{selectedAlert.baseline}%</strong>
+                <strong>{formatSignalValue(selectedAlert.signal_type, selectedAlert.baseline)}</strong>
               </div>
               <div className="grid-box">
                 <span className="metric-label">Z-SCORE</span>
-                <strong>{selectedAlert.z_score}</strong>
+                <strong>{selectedAlert.z_score?.toFixed(2) ?? "—"}</strong>
               </div>
               <div className="grid-box">
                 <span className="metric-label">STATUS</span>

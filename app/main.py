@@ -234,6 +234,7 @@ async def _run_tick(
     alert_repo: AlertRepository,
 ) -> None:
     """Run a tick on all engines, broadcast results, and push alerts to sinks."""
+    log = structlog.get_logger()
     for engine in engines.values():
         result = engine.tick(now)
 
@@ -249,8 +250,17 @@ async def _run_tick(
 
             # Persist to database
             # Don't crash the pipeline on DB errors
-            with contextlib.suppress(Exception):
+            try:
                 await alert_repo.save(alert)
+            except Exception as e:
+                # Driver message only: SQLAlchemy's own text includes the row's values
+                await log.aerror(
+                    "alert.save_failed",
+                    alert_id=alert.id,
+                    service=alert.service,
+                    error_type=type(e).__name__,
+                    error=str(getattr(e, "orig", None) or e),
+                )
 
             # Push to AWS sinks
             for w in sink_workers:
