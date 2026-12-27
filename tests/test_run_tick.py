@@ -1,5 +1,5 @@
 """
-TREMOR — Tests for the pipeline's per-tick step (app.main._run_tick).
+TREMOR — Tests for the pipeline's per-line and per-tick steps (app.main).
 """
 
 from __future__ import annotations
@@ -10,9 +10,11 @@ from typing import TYPE_CHECKING, Any, cast
 from sqlalchemy.exc import OperationalError
 from structlog.testing import capture_logs
 
+from app.clock import FakeClock
 from app.core.engine import DetectionEngine
+from app.core.templates import TemplateMiner
 from app.ingest.parser import LogEvent
-from app.main import _run_tick
+from app.main import _mine, _run_tick
 from tests.detection_helpers import make_settings
 
 if TYPE_CHECKING:
@@ -60,3 +62,15 @@ async def test_failed_save_is_logged_and_alert_still_reaches_sinks() -> None:
     assert entry["alert_id"] == sent["id"]
     assert entry["error_type"] == "OperationalError"
     assert entry["error"] == "attempt to write a readonly database"  # no SQL, no row values
+
+
+def test_replayed_logs_can_still_contain_new_templates() -> None:
+    """Lines written long before they are read: the wall clock is a year ahead."""
+    miner = TemplateMiner(FakeClock(start=365 * 86400.0), warmup_seconds=300)
+
+    def line(ts: float, message: str) -> LogEvent:
+        return LogEvent(ts=ts, level="INFO", service="svc", message=message)
+
+    assert _mine(miner, line(0.0, "ok"))[1] is False
+    assert _mine(miner, line(301.0, "Connection refused to ledger-db"))[1] is True
+    assert _mine(miner, line(302.0, "ok"))[1] is False

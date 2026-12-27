@@ -4,6 +4,7 @@ TREMOR — API routes.
 Endpoints:
 - WS  /ws/alerts              Live alert feed + metrics
 - GET  /api/alerts             Alert history (filterable)
+- GET  /api/alerts/active      Open incidents, from engine memory
 - GET  /api/alerts/{id}        Alert detail with timeline
 - POST /api/alerts/{id}/ack    Acknowledge alert
 - POST /api/alerts/{id}/silence  Silence alert for a duration
@@ -96,6 +97,18 @@ async def list_alerts(
         "limit": limit,
         "offset": offset,
     }
+
+
+# Must stay above /api/alerts/{alert_id}, which would otherwise match "active".
+@router.get("/api/alerts/active", tags=["alerts"])
+async def active_alerts(request: Request) -> dict:
+    """Get currently active (open) alerts from engine memory."""
+    engines: dict = getattr(request.app.state, "engines", {})
+    now = time.time()
+    active = []
+    for engine in engines.values():
+        active.extend(a.to_dict() for a in engine.active(now))
+    return {"alerts": active, "total": len(active)}
 
 
 @router.get("/api/alerts/{alert_id}", tags=["alerts"])
@@ -191,7 +204,7 @@ async def templates(request: Request) -> dict:
     if miner is None:
         return {"templates": []}
 
-    infos = miner.top(limit=50)
+    infos = miner.get_top_templates(50)
     return {
         "templates": [
             {
@@ -218,20 +231,6 @@ async def inject_scenario(request: Request) -> dict:
         return {"error": "demo_mode_disabled"}
     # Future: integrate with simulator
     return {"status": "scenario_injected"}
-
-
-# ── Active alerts (live, from engine memory) ─────────────────────────
-
-
-@router.get("/api/alerts/active", tags=["alerts"])
-async def active_alerts(request: Request) -> dict:
-    """Get currently active (open) alerts from engine memory."""
-    engines: dict = getattr(request.app.state, "engines", {})
-    now = time.time()
-    active = []
-    for engine in engines.values():
-        active.extend(a.to_dict() for a in engine.active(now))
-    return {"alerts": active, "total": len(active)}
 
 
 # ── Helpers ──────────────────────────────────────────────────────────

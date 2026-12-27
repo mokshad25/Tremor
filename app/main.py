@@ -30,6 +30,8 @@ from app.sinks.ws import ws_manager
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
 
+    from app.ingest.parser import LogEvent
+
 
 def _configure_logging() -> None:
     """Configure structlog for JSON output."""
@@ -183,8 +185,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 svc = event.service
 
                 # Mine template
-                tid = miner.add_message(event.message, service=svc, ts=event.ts)
-                is_new = miner.is_new(tid)
+                tid, is_new = _mine(miner, event)
 
                 # Get or create engine for this service
                 if svc not in engines:
@@ -225,6 +226,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await db.close()
 
     await log.ainfo("tremor.stopped")
+
+
+def _mine(miner: TemplateMiner, event: LogEvent) -> tuple[str, bool]:
+    """Template id for one line, and whether it is new as of the line's own time.
+
+    Novelty is recorded in event time, so it must be judged in event time too: against
+    the wall clock, replayed or delayed logs would never look new.
+    """
+    tid = miner.add_message(event.message, service=event.service, ts=event.ts)
+    return tid, miner.is_new(tid, now=event.ts)
 
 
 async def _run_tick(
