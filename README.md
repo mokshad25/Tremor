@@ -15,6 +15,12 @@
 
 ---
 
+## Demo
+
+[![Tremor dashboard during a simulated outage. Click to watch the demo video.](docs/demo/preview.jpg)](docs/demo/tremor-demo.mp4)
+
+[Watch the demo](docs/demo/tremor-demo.mp4) (2 min 48 s, captions, no sound): the running app detecting a simulated outage, silence and a latency spike, then the test, accuracy and benchmark results.
+
 ## What is TREMOR?
 
 TREMOR is a **real-time log anomaly detector** with a live alert feed. It learns what "normal" looks like for each service, catches bursts, slow drifts, and silences early, and explains *why* with the offending log patterns.
