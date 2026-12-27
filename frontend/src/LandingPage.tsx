@@ -30,7 +30,7 @@ function LandingPage() {
             </Link>
 
             <a
-              href="https://github.com/VaradSinghal/TREMOR"
+              href="https://github.com/mokshad25/Tremor"
               target="_blank"
               rel="noreferrer"
               className="landing-button landing-button-secondary"

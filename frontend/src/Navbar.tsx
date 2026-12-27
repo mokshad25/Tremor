@@ -21,7 +21,7 @@ export function Navbar() {
         <Link to="/dashboard" className={location.pathname === "/dashboard" ? "active" : ""}>
           Dashboard
         </Link>
-        <a href="https://github.com/VaradSinghal/TREMOR" target="_blank" rel="noreferrer">
+        <a href="https://github.com/mokshad25/Tremor" target="_blank" rel="noreferrer">
           GitHub
         </a>
       </div>

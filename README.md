@@ -460,6 +460,19 @@ Tremor/
 
 ---
 
+## Team
+
+Built by a team of four. Areas follow the owners named in the source files.
+
+| Member | Area |
+|--------|------|
+| Mokshad ([mokshad25](https://github.com/mokshad25)) | Log tailing, parsing, PII redaction, sliding window, template mining, simulator, evaluation |
+| Kostubh | Detectors, baselines, severity, alert lifecycle, detection engine |
+| Varad ([VaradSinghal](https://github.com/VaradSinghal)) | API, database, WebSocket, CloudWatch and SNS sinks, Terraform |
+| Sara | Sink interface and dry-run sink |
+
+---
+
 ## License
 
 MIT
